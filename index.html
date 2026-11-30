@@ -192,9 +192,16 @@ tr:hover { background: #1e2230; }
       <div class="form-row">
         <div><label>物料#</label><select id="inMat"></select></div>
         <div><label>到倉數量</label><input type="number" id="inQty" min="0"></div>
-        <div><label>供應商</label><input type="text" id="inSupplier"></div>
+        <div><label>供應商</label><select id="inSupplier"></select></div>
         <div><label>PO#</label><input type="text" id="inPO"></div>
         <div><label>關聯下單（選填）</label><select id="inOrderId"><option value="">無</option></select></div>
+        <div style="align-self:end">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="inAddStock" checked style="width:auto">
+            加入庫存
+          </label>
+          <span style="font-size:0.75rem;color:var(--muted)">不勾選則只計 CBM</span>
+        </div>
       </div>
       <button class="btn success" id="saveInboundBtn">儲存到倉</button>
     </div>
@@ -243,10 +250,11 @@ tr:hover { background: #1e2230; }
       <div class="form-row">
         <div>
           <label>計算月份</label>
-          <input type="month" id="cbmMonth">
+          <input type="month" id="cbmMonth" min="2026-11">
         </div>
-        <div style="align-self:end">
+        <div style="align-self:end;display:flex;gap:8px">
           <button class="btn" id="calcMonthlyCbmBtn">計算每月 CBM</button>
+          <button class="btn secondary" id="exportCbmBtn">匯出 XLSX</button>
         </div>
       </div>
       <div id="cbmResult"></div>
@@ -559,6 +567,10 @@ function renderMaterials() {
 function fillMatSelects() {
   const opts = getSortedMaterials().map(m => `<option value="${m.id}">${m.id} - ${m.name}</option>`).join("");
   ["inMat","usageMat","cbmMat"].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = opts; });
+  // Fill supplier dropdown
+  const suppliers = [...new Set(materials.map(m => m.supplier).filter(Boolean))].sort();
+  const supSel = document.getElementById("inSupplier");
+  if (supSel) supSel.innerHTML = suppliers.map(s => `<option value="${s}">${s}</option>`).join("");
 }
 function renderBatchCount() {
   fillMatSelects();
@@ -586,17 +598,19 @@ function renderInbounds() {
   fillMatSelects();
   const sorted = [...inbounds].sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id).slice(0, 100);
   document.getElementById("inboundList").innerHTML = sorted.length === 0 ? '<div class="empty">尚無到倉記錄</div>'
-    : `<table><tr><th>到倉日</th><th>物料#</th><th>數量</th><th>供應商</th><th>關聯下單</th><th></th></tr>` +
-      sorted.map(i => `<tr><td>${i.date}</td><td>${i.mat}</td><td>${i.qty.toLocaleString()}</td><td>${i.supplier||''}</td><td>${i.orderId ? '#'+i.orderId : ''}</td><td><button class="btn danger sm" data-del-in="${i.id}">刪除</button></td></tr>`).join("") + "</table>";
+    : `<table><tr><th>到倉日</th><th>物料#</th><th>數量</th><th>供應商</th><th>加入庫存</th><th>關聯下單</th><th></th></tr>` +
+      sorted.map(i => `<tr><td>${i.date}</td><td>${i.mat}</td><td>${i.qty.toLocaleString()}</td><td>${i.supplier||''}</td><td>${i.addStock !== false ? '是' : '否(只計CBM)'}</td><td>${i.orderId ? '#'+i.orderId : ''}</td><td><button class="btn danger sm" data-del-in="${i.id}">刪除</button></td></tr>`).join("") + "</table>";
   document.querySelectorAll("[data-del-in]").forEach(btn => {
     btn.onclick = () => {
       const id = +btn.dataset.delIn;
       if (!confirm("確定刪除此筆到倉記錄？")) return;
       const inbound = inbounds.find(x => x.id === id);
       if (inbound) {
-        // Reverse stock
-        const m = materials.find(x => x.id === inbound.mat);
-        if (m) m.stock = Math.max(0, (m.stock||0) - inbound.qty);
+        // Reverse stock only if it was added
+        if (inbound.addStock !== false) {
+          const m = materials.find(x => x.id === inbound.mat);
+          if (m) m.stock = Math.max(0, (m.stock||0) - inbound.qty);
+        }
 
         // Reverse order received qty and status
         if (inbound.orderId) {
@@ -615,7 +629,7 @@ function renderInbounds() {
       inbounds = inbounds.filter(x => x.id !== id);
       recalcDerived();
       saveData();
-      toast("已刪除到倉記錄，庫存與下單狀態已更新");
+      toast("已刪除到倉記錄");
       renderInbounds();
     };
   });
@@ -819,10 +833,11 @@ document.getElementById("saveInboundBtn").onclick = () => {
   if (!mat || isNaN(qty)) return toast("請填寫物料與數量");
   const today = new Date().toISOString().slice(0,10);
   const orderId = document.getElementById("inOrderId").value || "";
-  const supplier = document.getElementById("inSupplier").value.trim();
-  inbounds.push({id: nextInboundId++, date: today, mat, qty, supplier, orderId});
+  const supplier = document.getElementById("inSupplier").value;
+  const addStock = document.getElementById("inAddStock").checked;
+  inbounds.push({id: nextInboundId++, date: today, mat, qty, supplier, orderId, addStock});
   const m = materials.find(x => x.id === mat);
-  if (m) m.stock = (m.stock||0) + qty;
+  if (m && addStock) m.stock = (m.stock||0) + qty;
 
   // Update related order received qty
   if (orderId) {
@@ -840,7 +855,7 @@ document.getElementById("saveInboundBtn").onclick = () => {
 
   recalcDerived(); saveData();
   document.getElementById("inQty").value = "";
-  toast("到倉已儲存");
+  toast(addStock ? "到倉已儲存並加入庫存" : "到倉已儲存（只計 CBM）");
   renderInbounds();
 };
 document.getElementById("calcUsageBtn").onclick = () => {
@@ -874,13 +889,16 @@ document.getElementById("calcUsageBtn").onclick = () => {
     if (m) { m.usage = avg; recalcDerived(); saveData(); toast("已更新 Monthly Usage 為 " + avg); }
   };
 };
+let lastCbmResult = null;
+
 document.getElementById("calcMonthlyCbmBtn").onclick = () => {
   const month = document.getElementById("cbmMonth").value;
   if (!month) return toast("請選擇月份");
+  if (month < "2026-11") return toast("請選擇 2026-11 或之後的月份");
   const [year, mon] = month.split("-").map(Number);
   const daysInMonth = new Date(year, mon, 0).getDate();
 
-  // HK public holidays 2026 (simplified)
+  // HK public holidays 2026
   const holidays = new Set([
     "2026-01-01","2026-02-17","2026-02-18","2026-02-19",
     "2026-04-03","2026-04-04","2026-04-06","2026-04-07",
@@ -888,7 +906,7 @@ document.getElementById("calcMonthlyCbmBtn").onclick = () => {
     "2026-09-26","2026-10-01","2026-10-19","2026-12-25","2026-12-26"
   ]);
 
-  // Start stock from latest count before or on month start, else current stock
+  // Start stock from latest count on or before month start
   const stock = {};
   materials.forEach(m => {
     const lastCount = counts.filter(c => c.mat === m.id && c.date <= month + "-01")
@@ -908,13 +926,18 @@ document.getElementById("calcMonthlyCbmBtn").onclick = () => {
     const isHoliday = holidays.has(dateStr);
     const isWorkDay = !isWeekend && !isHoliday;
 
-    // Inbound on this day
+    // Add inbound FIRST so it is included in today's CBM
     const dayIn = inbounds.filter(i => i.date === dateStr);
     dayIn.forEach(ib => {
       stock[ib.mat] = (stock[ib.mat] || 0) + ib.qty;
     });
 
-    // Usage on work days (0.75% of current stock)
+    // Calculate CBM after inbound is added
+    const dayCbm = materials.reduce((s, m) => s + (stock[m.id] || 0) * (m.cbm || 0), 0);
+    totalCbmSum += dayCbm;
+    dailyLog.push({ date: dateStr, cbm: dayCbm, work: isWorkDay, inbound: dayIn.length });
+
+    // Then apply usage for next day
     if (isWorkDay) {
       materials.forEach(m => {
         const use = Math.round((stock[m.id] || 0) * 0.0075);
@@ -922,14 +945,10 @@ document.getElementById("calcMonthlyCbmBtn").onclick = () => {
       });
       workDays++;
     }
-
-    // Daily total CBM
-    const dayCbm = materials.reduce((s, m) => s + (stock[m.id] || 0) * (m.cbm || 0), 0);
-    totalCbmSum += dayCbm;
-    dailyLog.push({ date: dateStr, cbm: dayCbm, work: isWorkDay, inbound: dayIn.length });
   }
 
   const avgDaily = daysInMonth ? totalCbmSum / daysInMonth : 0;
+  lastCbmResult = { month, workDays, avgDaily, dailyLog };
 
   document.getElementById("cbmResult").innerHTML = `
     <h3>${month} 每日 CBM 估算</h3>
@@ -944,6 +963,21 @@ document.getElementById("calcMonthlyCbmBtn").onclick = () => {
       <td>${d.cbm.toFixed(2)}</td>
     </tr>`).join("")}
     </table>`;
+};
+
+document.getElementById("exportCbmBtn").onclick = () => {
+  if (!lastCbmResult) return toast("請先計算每月 CBM");
+  const { month, dailyLog, avgDaily } = lastCbmResult;
+  const data = [["日期", "類型", "當日 CBM"]];
+  dailyLog.forEach(d => data.push([d.date, d.work ? "工作日" : "假日", d.cbm.toFixed(2)]));
+  data.push([]);
+  data.push(["每日平均 CBM", "", avgDaily.toFixed(2)]);
+  const ws = XLSX.utils.aoa_to_sheet(data);
+  ws["!cols"] = [{wch:12},{wch:12},{wch:14}];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, month);
+  XLSX.writeFile(wb, `CBM_${month}.xlsx`);
+  toast("已匯出 CBM 報表");
 };
 
 function exportMatTemplate() {
