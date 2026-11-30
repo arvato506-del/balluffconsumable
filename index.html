@@ -425,11 +425,28 @@ async function syncFromCloud(showToast = false) {
     inbounds = Array.isArray(data.inbounds) ? data.inbounds : [];
     orders = Array.isArray(data.orders) ? data.orders.map(parseOrder) : [];
 
-    // Normalize all dates to YYYY-MM-DD
+    // Normalize dates and ensure unique IDs
     materials.forEach(m => { if (m.lastDate) m.lastDate = normalizeDate(m.lastDate); });
-    counts.forEach(c => { if (c.date) c.date = normalizeDate(c.date); if (!c.id) c.id = nextCountId++; });
-    inbounds.forEach(i => { if (i.date) i.date = normalizeDate(i.date); if (!i.id) i.id = nextInboundId++; });
-    orders.forEach(o => { if (o.date) o.date = normalizeDate(o.date); if (!o.id) o.id = nextOrderId++; });
+    counts.forEach(c => { if (c.date) c.date = normalizeDate(c.date); });
+    inbounds.forEach(i => { if (i.date) i.date = normalizeDate(i.date); });
+    orders.forEach(o => { if (o.date) o.date = normalizeDate(o.date); });
+
+    // Set next IDs from max existing
+    const maxCount = counts.reduce((m, c) => Math.max(m, c.id || 0), 99);
+    const maxIn = inbounds.reduce((m, i) => Math.max(m, i.id || 0), 99);
+    const maxOrd = orders.reduce((m, o) => Math.max(m, o.id || 0), 99);
+    nextCountId = maxCount + 1;
+    nextInboundId = maxIn + 1;
+    nextOrderId = maxOrd + 1;
+
+    // Fix duplicate order IDs
+    const seenIds = new Set();
+    orders.forEach(o => {
+      if (!o.id || seenIds.has(o.id)) {
+        o.id = nextOrderId++;
+      }
+      seenIds.add(o.id);
+    });
 
     recalcDerived();
     setSyncBadge('雲端已同步', 'ok');
