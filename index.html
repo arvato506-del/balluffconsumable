@@ -1186,7 +1186,13 @@ const SUPPLIER_TEMPLATES = {
 };
 
 function renderOrderHistory() {
-  const sorted = [...orders].sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id);
+  const statusOrder = { "待到貨": 0, "部分到貨": 1, "已完成": 2 };
+  const sorted = [...orders].sort((a,b) => {
+    const sa = statusOrder[a.status] ?? 1;
+    const sb = statusOrder[b.status] ?? 1;
+    if (sa !== sb) return sa - sb;
+    return b.date.localeCompare(a.date) || b.id - a.id;
+  });
   document.getElementById("orderHistory").innerHTML = sorted.length === 0
     ? '<div class="empty">暫無下單紀錄</div>'
     : `<table><tr><th>下單#</th><th>日期</th><th>供應商</th><th>物料</th><th>下單數量</th><th>已到貨</th><th>狀態</th><th></th></tr>` +
