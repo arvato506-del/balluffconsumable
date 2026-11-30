@@ -191,6 +191,7 @@ tr:hover { background: #1e2230; }
       </div>
       <div class="form-row">
         <div><label>關聯下單</label><select id="inOrderId"><option value="">無</option></select></div>
+        <div><label>到倉日期</label><input type="date" id="inDate"></div>
         <div><label>物料#</label><select id="inMat"></select></div>
         <div><label>到倉數量</label><input type="number" id="inQty" min="0"></div>
         <div><label>供應商</label><select id="inSupplier"></select></div>
@@ -628,7 +629,49 @@ function renderInbounds() {
   const sorted = [...inbounds].sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id).slice(0, 100);
   document.getElementById("inboundList").innerHTML = sorted.length === 0 ? '<div class="empty">尚無到倉記錄</div>'
     : `<table><tr><th>到倉日</th><th>物料#</th><th>數量</th><th>供應商</th><th>加入庫存</th><th>關聯下單</th><th></th></tr>` +
-      sorted.map(i => `<tr><td>${i.date}</td><td>${i.mat}</td><td>${i.qty.toLocaleString()}</td><td>${i.supplier||''}</td><td>${i.addStock !== false ? '是' : '否(只計CBM)'}</td><td>${i.orderId ? '#'+i.orderId : ''}</td><td><button class="btn danger sm" data-del-in="${i.id}">刪除</button></td></tr>`).join("") + "</table>";
+      sorted.map(i => `<tr><td>${i.date}</td><td>${i.mat}</td><td>${i.qty.toLocaleString()}</td><td>${i.supplier||''}</td><td>${i.addStock !== false ? '是' : '否(只計CBM)'}</td><td>${i.orderId ? '#'+i.orderId : ''}</td>
+        <td>
+          <button class="btn secondary sm" data-edit-in="${i.id}">編輯</button>
+          <button class="btn danger sm" data-del-in="${i.id}">刪除</button>
+        </td>
+      </tr>`).join("") + "</table>";
+  document.querySelectorAll("[data-edit-in]").forEach(btn => {
+    btn.onclick = () => {
+      if (!requireLogin()) return;
+      const id = +btn.dataset.editIn;
+      const inbound = inbounds.find(x => x.id === id);
+      if (!inbound) return;
+      const newDate = prompt("到倉日期 (YYYY-MM-DD)", inbound.date);
+      if (newDate === null) return;
+      const newQty = prompt("到倉數量", inbound.qty);
+      if (newQty === null) return;
+      const qtyDiff = (parseInt(newQty) || inbound.qty) - inbound.qty;
+      inbound.date = newDate;
+      inbound.qty = parseInt(newQty) || inbound.qty;
+      // Adjust stock if it was added
+      if (inbound.addStock !== false && qtyDiff !== 0) {
+        const m = materials.find(x => x.id === inbound.mat);
+        if (m) m.stock = Math.max(0, (m.stock||0) + qtyDiff);
+      }
+      // Adjust order received
+      if (inbound.orderId) {
+        const order = orders.find(o => String(o.id) === String(inbound.orderId));
+        if (order) {
+          const item = order.items.find(i => i.id === inbound.mat);
+          if (item) {
+            item.received = Math.max(0, (item.received||0) + qtyDiff);
+            const allDone = order.items.every(i => (i.received||0) >= i.qty);
+            const anyReceived = order.items.some(i => (i.received||0) > 0);
+            order.status = allDone ? "已完成" : anyReceived ? "部分到貨" : "待到貨";
+          }
+        }
+      }
+      recalcDerived();
+      saveData();
+      toast("已更新到倉記錄");
+      renderInbounds();
+    };
+  });
   document.querySelectorAll("[data-del-in]").forEach(btn => {
     btn.onclick = () => {
       const id = +btn.dataset.delIn;
@@ -860,11 +903,11 @@ document.getElementById("saveInboundBtn").onclick = () => {
   const mat = document.getElementById("inMat").value;
   const qty = parseInt(document.getElementById("inQty").value);
   if (!mat || isNaN(qty)) return toast("請填寫物料與數量");
-  const today = new Date().toISOString().slice(0,10);
+  const inDate = document.getElementById("inDate").value || new Date().toISOString().slice(0,10);
   const orderId = document.getElementById("inOrderId").value || "";
   const supplier = document.getElementById("inSupplier").value;
   const addStock = document.getElementById("inAddStock").checked;
-  inbounds.push({id: nextInboundId++, date: today, mat, qty, supplier, orderId, addStock});
+  inbounds.push({id: nextInboundId++, date: inDate, mat, qty, supplier, orderId, addStock});
   const m = materials.find(x => x.id === mat);
   if (m && addStock) m.stock = (m.stock||0) + qty;
 
@@ -1149,8 +1192,33 @@ function renderOrderHistory() {
         <td>#${o.id}</td><td>${o.date}</td><td>${o.supplier}</td><td>${i.id}</td>
         <td>${i.qty}</td><td>${i.received||0}</td>
         <td class="${o.status==='已完成'?'status-OK':o.status==='部分到貨'?'status-Low':'status-Critical'}">${o.status}</td>
-        <td><button class="btn danger sm" data-del-order="${o.id}" data-item-idx="${idx}">刪除</button></td>
+        <td>
+          <button class="btn secondary sm" data-edit-order="${o.id}" data-item-idx="${idx}">編輯</button>
+          <button class="btn danger sm" data-del-order="${o.id}" data-item-idx="${idx}">刪除</button>
+        </td>
       </tr>`).join("")).join("") + "</table>";
+  document.querySelectorAll("[data-edit-order]").forEach(btn => {
+    btn.onclick = () => {
+      if (!requireLogin()) return;
+      const orderId = parseInt(btn.dataset.editOrder);
+      const itemIdx = parseInt(btn.dataset.itemIdx);
+      const order = orders.find(o => o.id === orderId);
+      if (!order || !order.items[itemIdx]) return;
+      const item = order.items[itemIdx];
+      const newDate = prompt("下單日期 (YYYY-MM-DD)", order.date);
+      if (newDate === null) return;
+      const newQty = prompt("下單數量", item.qty);
+      if (newQty === null) return;
+      order.date = newDate;
+      item.qty = parseInt(newQty) || item.qty;
+      const allDone = order.items.every(i => (i.received||0) >= i.qty);
+      const anyReceived = order.items.some(i => (i.received||0) > 0);
+      order.status = allDone ? "已完成" : anyReceived ? "部分到貨" : "待到貨";
+      saveData();
+      toast("已更新下單紀錄");
+      renderOrderHistory();
+    };
+  });
   document.querySelectorAll("[data-del-order]").forEach(btn => {
     btn.onclick = () => {
       if (!requireLogin()) return;
@@ -1336,6 +1404,7 @@ document.getElementById("loginSubmit").onclick = () => {
 updateLoginUI();
 
 document.getElementById("orderDate").value = new Date().toISOString().slice(0,10);
+document.getElementById("inDate").value = new Date().toISOString().slice(0,10);
 document.getElementById("cbmMonth").value = new Date().toISOString().slice(0,7);
 
 document.querySelectorAll(".tabs button").forEach(btn => btn.onclick = () => switchTab(btn.dataset.tab));
