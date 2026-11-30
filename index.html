@@ -1177,11 +1177,14 @@ function fillOrderSelect() {
 function updateInboundMatByOrder() {
   const orderId = document.getElementById("inOrderId").value;
   const matSel = document.getElementById("inMat");
+  const supSel = document.getElementById("inSupplier");
   if (!matSel) return;
   if (!orderId) {
-    // No order selected → show all materials
+    // No order selected → show all materials and all suppliers
     const opts = getSortedMaterials().map(m => `<option value="${m.id}">${m.id} - ${m.name}</option>`).join("");
     matSel.innerHTML = opts;
+    const suppliers = [...new Set(materials.map(m => m.supplier).filter(Boolean))].sort();
+    if (supSel) supSel.innerHTML = suppliers.map(s => `<option value="${s}">${s}</option>`).join("");
     return;
   }
   const order = orders.find(o => String(o.id) === orderId);
@@ -1189,9 +1192,15 @@ function updateInboundMatByOrder() {
     matSel.innerHTML = '<option value="">此下單無物料</option>';
     return;
   }
+  // Filter materials to those in the order
   const matIds = order.items.map(i => i.id);
   const list = getSortedMaterials().filter(m => matIds.includes(m.id));
   matSel.innerHTML = list.map(m => `<option value="${m.id}">${m.id} - ${m.name}</option>`).join("");
+  // Set supplier to the order's supplier
+  if (supSel && order.supplier) {
+    supSel.innerHTML = `<option value="${order.supplier}">${order.supplier}</option>`;
+    supSel.value = order.supplier;
+  }
 }
 
 function renderOrder() {
