@@ -998,20 +998,31 @@ function renderOrderHistory() {
   document.getElementById("orderHistory").innerHTML = sorted.length === 0
     ? '<div class="empty">暫無下單紀錄</div>'
     : `<table><tr><th>日期</th><th>供應商</th><th>物料</th><th>下單數量</th><th>已到貨</th><th>狀態</th><th></th></tr>` +
-      sorted.map(o => o.items.map(i => `<tr>
+      sorted.map(o => (o.items || []).map((i, idx) => `<tr>
         <td>${o.date}</td><td>${o.supplier}</td><td>${i.id}</td>
         <td>${i.qty}</td><td>${i.received||0}</td>
         <td class="${o.status==='已完成'?'status-OK':o.status==='部分到貨'?'status-Low':'status-Critical'}">${o.status}</td>
-        <td><button class="btn danger sm" data-del-order="${o.id}">刪除</button></td>
+        <td><button class="btn danger sm" data-del-order="${o.id}" data-item-idx="${idx}">刪除</button></td>
       </tr>`).join("")).join("") + "</table>";
   document.querySelectorAll("[data-del-order]").forEach(btn => {
     btn.onclick = () => {
       if (!requireLogin()) return;
-      const id = parseInt(btn.dataset.delOrder);
-      if (!confirm("確定刪除此下單紀錄？")) return;
-      orders = orders.filter(o => o.id !== id);
+      const orderId = parseInt(btn.dataset.delOrder);
+      const itemIdx = parseInt(btn.dataset.itemIdx);
+      if (!confirm("確定刪除此筆物料？")) return;
+      const order = orders.find(o => o.id === orderId);
+      if (order && order.items) {
+        order.items.splice(itemIdx, 1);
+        if (order.items.length === 0) {
+          orders = orders.filter(o => o.id !== orderId);
+        } else {
+          const allDone = order.items.every(i => (i.received||0) >= i.qty);
+          const anyReceived = order.items.some(i => (i.received||0) > 0);
+          order.status = allDone ? "已完成" : anyReceived ? "部分到貨" : "待到貨";
+        }
+      }
       saveData();
-      toast("已刪除下單紀錄");
+      toast("已刪除該筆物料");
       renderOrderHistory();
     };
   });
