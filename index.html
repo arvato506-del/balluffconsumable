@@ -190,11 +190,11 @@ tr:hover { background: #1e2230; }
         </div>
       </div>
       <div class="form-row">
+        <div><label>關聯下單</label><select id="inOrderId"><option value="">無</option></select></div>
         <div><label>物料#</label><select id="inMat"></select></div>
         <div><label>到倉數量</label><input type="number" id="inQty" min="0"></div>
         <div><label>供應商</label><select id="inSupplier"></select></div>
         <div><label>PO#</label><input type="text" id="inPO"></div>
-        <div><label>關聯下單（選填）</label><select id="inOrderId"><option value="">無</option></select></div>
         <div style="align-self:end">
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
             <input type="checkbox" id="inAddStock" checked style="width:auto">
@@ -1153,6 +1153,28 @@ function fillOrderSelect() {
   sel.innerHTML = '<option value="">無</option>' + pending.map(o => 
     `<option value="${o.id}">#${o.id} ${o.date} ${o.supplier}</option>`
   ).join("");
+  sel.onchange = updateInboundMatByOrder;
+  updateInboundMatByOrder();
+}
+
+function updateInboundMatByOrder() {
+  const orderId = document.getElementById("inOrderId").value;
+  const matSel = document.getElementById("inMat");
+  if (!matSel) return;
+  if (!orderId) {
+    // No order selected → show all materials
+    const opts = getSortedMaterials().map(m => `<option value="${m.id}">${m.id} - ${m.name}</option>`).join("");
+    matSel.innerHTML = opts;
+    return;
+  }
+  const order = orders.find(o => String(o.id) === orderId);
+  if (!order || !order.items) {
+    matSel.innerHTML = '<option value="">此下單無物料</option>';
+    return;
+  }
+  const matIds = order.items.map(i => i.id);
+  const list = getSortedMaterials().filter(m => matIds.includes(m.id));
+  matSel.innerHTML = list.map(m => `<option value="${m.id}">${m.id} - ${m.name}</option>`).join("");
 }
 
 function renderOrder() {
