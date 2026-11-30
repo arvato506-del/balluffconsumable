@@ -231,11 +231,23 @@ tr:hover { background: #1e2230; }
   <!-- CBM -->
   <div id="tab-cbm" style="display:none">
     <div class="section">
-      <h2 style="margin-top:0">CBM 計算工具</h2>
+      <h2 style="margin-top:0">每月每日 CBM 估算</h2>
+      <div class="formula-box">
+        <strong>計算邏輯：</strong><br>
+        1. 以最近一次盤點數量為起點<br>
+        2. 工作日每日用量 = 庫存 × 0.5% ~ 1%（取中間 0.75%）<br>
+        3. 週六、日及香港公眾假期不計用量<br>
+        4. 到倉日增加對應物料的 CBM<br>
+        5. 月底得出每日平均 CBM
+      </div>
       <div class="form-row">
-        <div><label>選擇物料</label><select id="cbmMat"></select></div>
-        <div><label>數量</label><input type="number" id="cbmQty" value="1" min="1"></div>
-        <div style="align-self:end"><button class="btn" id="calcCbmBtn">計算 CBM</button></div>
+        <div>
+          <label>計算月份</label>
+          <input type="month" id="cbmMonth">
+        </div>
+        <div style="align-self:end">
+          <button class="btn" id="calcMonthlyCbmBtn">計算每月 CBM</button>
+        </div>
       </div>
       <div id="cbmResult"></div>
     </div>
@@ -255,8 +267,8 @@ tr:hover { background: #1e2230; }
           <select id="orderSupplier"></select>
         </div>
         <div>
-          <label>下單人</label>
-          <input type="text" id="orderPerson" placeholder="例如 Alfred Yeung" value="Alfred Yeung">
+          <label>下單日期</label>
+          <input type="date" id="orderDate">
         </div>
         <div>
           <label>客戶 / Project</label>
@@ -620,10 +632,26 @@ function renderCbm() {
 
 function exportCountList() {
   const sorted = getSortedMaterials();
-  const data = [["物料#", "Description", "單位", "現有庫存", "本次盤點數量", "位置"]];
-  sorted.forEach(m => data.push([m.id, m.name, m.um||"", m.stock||0, "", ""]));
+  const data = [["物料#", "Description", "單位", "現有庫存", "本次盤點數量"]];
+  sorted.forEach(m => data.push([m.id, m.name, m.um||"", m.stock||0, ""]));
   const ws = XLSX.utils.aoa_to_sheet(data);
-  ws["!cols"] = [{wch:12},{wch:45},{wch:10},{wch:12},{wch:14},{wch:15}];
+  ws["!cols"] = [{wch:12},{wch:45},{wch:10},{wch:12},{wch:14}];
+  // All borders
+  const range = XLSX.utils.decode_range(ws["!ref"]);
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const addr = XLSX.utils.encode_cell({r, c});
+      if (!ws[addr]) ws[addr] = { t: "s", v: "" };
+      ws[addr].s = {
+        border: {
+          top: { style: "thin", color: { rgb: "000000" } },
+          bottom: { style: "thin", color: { rgb: "000000" } },
+          left: { style: "thin", color: { rgb: "000000" } },
+          right: { style: "thin", color: { rgb: "000000" } }
+        }
+      };
+    }
+  }
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "盤點清單");
   XLSX.writeFile(wb, `盤點清單_${new Date().toISOString().slice(0,10)}.xlsx`);
@@ -644,11 +672,10 @@ function importCountsFromFile(file) {
         if (!r || !r[0]) continue;
         const mat = String(r[0]).trim().toUpperCase();
         const qty = parseInt(r[4]);
-        const loc = r[5] ? String(r[5]).trim() : "";
-        const date = r[6] ? String(r[6]).slice(0,10) : today;
+        const date = r[5] ? String(r[5]).slice(0,10) : today;
         if (!mat || isNaN(qty) || qty < 0) continue;
         if (!materials.some(m => m.id === mat)) continue;
-        counts.push({id: nextCountId++, date, mat, qty, loc});
+        counts.push({id: nextCountId++, date, mat, qty, loc: ""});
         const m = materials.find(x => x.id === mat);
         if (m) { m.stock = qty; m.lastDate = date; }
         imported++;
@@ -847,19 +874,76 @@ document.getElementById("calcUsageBtn").onclick = () => {
     if (m) { m.usage = avg; recalcDerived(); saveData(); toast("已更新 Monthly Usage 為 " + avg); }
   };
 };
-document.getElementById("calcCbmBtn").onclick = () => {
-  const matId = document.getElementById("cbmMat").value;
-  const qty = parseInt(document.getElementById("cbmQty").value) || 0;
-  const m = materials.find(x => x.id === matId);
-  if (!m) return;
-  const cbm = qty * (m.cbm || 0);
+document.getElementById("calcMonthlyCbmBtn").onclick = () => {
+  const month = document.getElementById("cbmMonth").value;
+  if (!month) return toast("請選擇月份");
+  const [year, mon] = month.split("-").map(Number);
+  const daysInMonth = new Date(year, mon, 0).getDate();
+
+  // HK public holidays 2026 (simplified)
+  const holidays = new Set([
+    "2026-01-01","2026-02-17","2026-02-18","2026-02-19",
+    "2026-04-03","2026-04-04","2026-04-06","2026-04-07",
+    "2026-05-01","2026-05-25","2026-06-19","2026-07-01",
+    "2026-09-26","2026-10-01","2026-10-19","2026-12-25","2026-12-26"
+  ]);
+
+  // Start stock from latest count before or on month start, else current stock
+  const stock = {};
+  materials.forEach(m => {
+    const lastCount = counts.filter(c => c.mat === m.id && c.date <= month + "-01")
+      .sort((a,b) => b.date.localeCompare(a.date))[0];
+    stock[m.id] = lastCount ? lastCount.qty : (m.stock || 0);
+  });
+
+  let totalCbmSum = 0;
+  let workDays = 0;
+  const dailyLog = [];
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dateStr = `${year}-${String(mon).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+    const dt = new Date(year, mon - 1, d);
+    const dow = dt.getDay();
+    const isWeekend = dow === 0 || dow === 6;
+    const isHoliday = holidays.has(dateStr);
+    const isWorkDay = !isWeekend && !isHoliday;
+
+    // Inbound on this day
+    const dayIn = inbounds.filter(i => i.date === dateStr);
+    dayIn.forEach(ib => {
+      stock[ib.mat] = (stock[ib.mat] || 0) + ib.qty;
+    });
+
+    // Usage on work days (0.75% of current stock)
+    if (isWorkDay) {
+      materials.forEach(m => {
+        const use = Math.round((stock[m.id] || 0) * 0.0075);
+        stock[m.id] = Math.max(0, (stock[m.id] || 0) - use);
+      });
+      workDays++;
+    }
+
+    // Daily total CBM
+    const dayCbm = materials.reduce((s, m) => s + (stock[m.id] || 0) * (m.cbm || 0), 0);
+    totalCbmSum += dayCbm;
+    dailyLog.push({ date: dateStr, cbm: dayCbm, work: isWorkDay, inbound: dayIn.length });
+  }
+
+  const avgDaily = daysInMonth ? totalCbmSum / daysInMonth : 0;
+
   document.getElementById("cbmResult").innerHTML = `
+    <h3>${month} 每日 CBM 估算</h3>
     <div class="formula-box">
-      ${m.name}<br>
-      CBM / pcs = ${ (m.cbm||0).toFixed(6) }<br>
-      數量 = ${qty.toLocaleString()}<br>
-      <div class="cbm-result">總 CBM = ${cbm.toFixed(4)}</div>
-    </div>`;
+      工作日：${workDays} 天<br>
+      每日平均 CBM：<strong style="color:var(--accent);font-size:1.3rem">${avgDaily.toFixed(2)}</strong>
+    </div>
+    <table><tr><th>日期</th><th>類型</th><th>當日 CBM</th></tr>
+    ${dailyLog.map(d => `<tr>
+      <td>${d.date}</td>
+      <td>${d.work ? "工作日" : "假日"} ${d.inbound ? "(有到倉)" : ""}</td>
+      <td>${d.cbm.toFixed(2)}</td>
+    </tr>`).join("")}
+    </table>`;
 };
 
 function exportMatTemplate() {
@@ -964,14 +1048,14 @@ const SUPPLIER_TEMPLATES = {
     subject: date => `Balluff packing material order - ${date}`,
     body: (items, person, note) => {
       const lines = items.map(i => `${i.qty}pcs of ${i.sap || i.id}`);
-      return `Dear All\n\nPlease help to order the packing material – \n${lines.join(" and ")}\n\n${note ? note + "\n\n" : ""}Best regards,\n\n${person}`;
+      return `Dear All\n\nPlease help to order the packing material – \n${lines.join(" and ")}${note ? "\n\n" + note : ""}`;
     }
   },
   "Arvato-Yannie": {
     to: "ryan.ng@arvato.com; yannie.tang@arvato.com",
     cc: "procurement.hk@arvato.com",
     subject: date => `Balluff - Packing material / ${date}`,
-    body: (items, person, note) => `Dear Yannie\n\nPlease find the attached file for your reference.\n\n${note ? note + "\n\n" : ""}Best regards,\n\n${person}`
+    body: (items, person, note) => `Dear Yannie\n\nPlease find the attached file for your reference.${note ? "\n\n" + note : ""}`
   },
   "木林森": {
     to: "sales3@mlsplywood.com",
@@ -979,7 +1063,7 @@ const SUPPLIER_TEMPLATES = {
     subject: date => `木林森-Balluff consumable - ${date}`,
     body: (items, person, note) => {
       const lines = items.map(i => `${i.qty} pcs of ${i.name}`);
-      return `Dear\n\n請安排以下物料：\n${lines.join("\n")}\n\n${note ? note + "\n\n" : ""}Best regards,\n\n${person}`;
+      return `Dear\n\n請安排以下物料：\n${lines.join("\n")}${note ? "\n\n" + note : ""}`;
     }
   },
   "default": {
@@ -988,7 +1072,7 @@ const SUPPLIER_TEMPLATES = {
     subject: date => `Packing material order - ${date}`,
     body: (items, person, note) => {
       const lines = items.map(i => `${i.qty} ${i.um || "pcs"} of ${i.id} (${i.name})`);
-      return `Dear\n\nPlease help to order the following packing materials:\n\n${lines.join("\n")}\n\n${note ? note + "\n\n" : ""}Best regards,\n\n${person}`;
+      return `Dear\n\nPlease help to order the following packing materials:\n\n${lines.join("\n")}${note ? "\n\n" + note : ""}`;
     }
   }
 };
@@ -997,9 +1081,9 @@ function renderOrderHistory() {
   const sorted = [...orders].sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id);
   document.getElementById("orderHistory").innerHTML = sorted.length === 0
     ? '<div class="empty">暫無下單紀錄</div>'
-    : `<table><tr><th>日期</th><th>供應商</th><th>物料</th><th>下單數量</th><th>已到貨</th><th>狀態</th><th></th></tr>` +
+    : `<table><tr><th>下單#</th><th>日期</th><th>供應商</th><th>物料</th><th>下單數量</th><th>已到貨</th><th>狀態</th><th></th></tr>` +
       sorted.map(o => (o.items || []).map((i, idx) => `<tr>
-        <td>${o.date}</td><td>${o.supplier}</td><td>${i.id}</td>
+        <td>#${o.id}</td><td>${o.date}</td><td>${o.supplier}</td><td>${i.id}</td>
         <td>${i.qty}</td><td>${i.received||0}</td>
         <td class="${o.status==='已完成'?'status-OK':o.status==='部分到貨'?'status-Low':'status-Critical'}">${o.status}</td>
         <td><button class="btn danger sm" data-del-order="${o.id}" data-item-idx="${idx}">刪除</button></td>
@@ -1058,7 +1142,7 @@ function renderOrderItems(supplier) {
 
 document.getElementById("generateOrderBtn").onclick = () => {
   const supplier = document.getElementById("orderSupplier").value;
-  const person = document.getElementById("orderPerson").value.trim() || "Alfred Yeung";
+  const orderDate = document.getElementById("orderDate").value || new Date().toISOString().slice(0,10);
   const note = document.getElementById("orderNote").value.trim();
   const items = [];
   document.querySelectorAll("[data-order-mat]").forEach(inp => {
@@ -1070,21 +1154,20 @@ document.getElementById("generateOrderBtn").onclick = () => {
   });
   if (items.length === 0) return toast("請至少輸入一項下單數量");
 
-  const today = new Date().toISOString().slice(0,10);
-  const displayDate = new Date().toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" });
+  const displayDate = new Date(orderDate).toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" });
   const tpl = SUPPLIER_TEMPLATES[supplier] || SUPPLIER_TEMPLATES.default;
 
   document.getElementById("emailSubject").value = tpl.subject(displayDate);
   document.getElementById("emailTo").value = tpl.to;
-  document.getElementById("emailBody").value = tpl.body(items, person, note);
+  document.getElementById("emailBody").value = tpl.body(items, "", note);
   document.getElementById("orderResult").style.display = "block";
 
   // Save order record
   const order = {
     id: nextOrderId++,
-    date: today,
+    date: orderDate,
     supplier,
-    person,
+    person: "",
     project: document.getElementById("orderProject").value.trim() || "Balluff",
     note,
     items: items.map(i => ({id: i.id, name: i.name, sap: i.sap, qty: i.qty, received: 0})),
@@ -1094,7 +1177,7 @@ document.getElementById("generateOrderBtn").onclick = () => {
   saveData();
 
   window._currentOrder = { 
-    supplier, person, note, items, today, displayDate, tpl,
+    supplier, note, items, today: orderDate, displayDate, tpl,
     project: document.getElementById("orderProject").value.trim() || "Balluff"
   };
   toast("已生成 Email 並儲存下單紀錄");
@@ -1157,6 +1240,9 @@ document.getElementById("loginSubmit").onclick = () => {
 };
 
 updateLoginUI();
+
+document.getElementById("orderDate").value = new Date().toISOString().slice(0,10);
+document.getElementById("cbmMonth").value = new Date().toISOString().slice(0,7);
 
 document.querySelectorAll(".tabs button").forEach(btn => btn.onclick = () => switchTab(btn.dataset.tab));
 
